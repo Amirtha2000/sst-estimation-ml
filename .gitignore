@@ -1,0 +1,16 @@
+# data & model artifacts
+data/*.csv
+data/*.tif
+data/*.geojson
+models/
+*.joblib
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# os
+.DS_Store
