@@ -1,25 +1,29 @@
 # Data
 
-This folder holds the **GEE export** that pairs Landsat 8 samples with NOAA SST.
-The CSV itself is **not committed** (see `.gitignore`).
+The training table — Landsat 8 thermal samples matched to CERSAT in-situ SST —
+goes here. It is **not committed** (see `.gitignore`).
+
+Expected CSV (raw Landsat 8 digital numbers; `sstml/data.py` converts them to
+brightness temperature in °C):
+
+```
+b10_dn, b11_dn, lat, lon, date, insitu_sst
+```
 
 ## Getting the data
 
-1. Authenticate Earth Engine (one-time Google login):
+1. Upload your CERSAT in-situ table (lat, lon, date, insitu_sst) as an Earth
+   Engine asset and set `INSITU_ASSET` in `gee/export_landsat_sst.py`.
+2. Authenticate and export:
    ```bash
    earthengine authenticate
-   export EARTHENGINE_PROJECT=your-ee-project
+   python gee/export_landsat_sst.py     # writes landsat_insitu.csv to Drive
    ```
-2. Run the export — it samples Landsat 8 + NOAA OISST over the Bay of Bengal:
+   (GEE caps table size — split the in-situ asset into ≤1000-point chunks and
+   concatenate the CSVs, as in the original study.)
+3. Download to `data/landsat_insitu.csv`, then:
    ```bash
-   python gee/export_landsat_sst.py
-   ```
-   The task writes `landsat_noaa_samples.csv` to your Google Drive.
-3. Download that CSV into this folder:
-   ```
-   data/landsat_noaa_samples.csv
+   python -m sstml.train --csv data/landsat_insitu.csv
    ```
 
-Expected columns: `st_b10, sr_b4, sr_b5, lat, lon, date, noaa_sst`.
-
-Then train: `python -m sstml.train --csv data/landsat_noaa_samples.csv`
+Protocol: train on 2013–2014, test on 2015.

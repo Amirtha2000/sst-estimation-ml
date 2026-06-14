@@ -1,7 +1,9 @@
-"""Train the SVR SST estimator on a GEE-exported, NOAA-matched CSV.
+"""Train the SVR cloud-free SST estimator on the GEE + CERSAT in-situ export.
+
+Train on 2013–2014, test on 2015 (the original protocol).
 
 Example:
-    python -m sstml.train --csv data/landsat_noaa_samples.csv
+    python -m sstml.train --csv data/landsat_insitu.csv
 """
 from __future__ import annotations
 
@@ -11,10 +13,10 @@ from pathlib import Path
 
 import joblib
 import numpy as np
-from sklearn.model_selection import GridSearchCV, train_test_split
+from sklearn.model_selection import GridSearchCV
 
 from .config import MODEL_DIR, SVRConfig
-from .data import load
+from .data import load, split_by_year
 from .model import PARAM_GRID, build_svr
 
 
@@ -36,12 +38,10 @@ def main() -> None:
 
     cfg = SVRConfig()
     df = load(args.csv)
-    X = df[cfg.features].to_numpy()
-    y = df[cfg.target].to_numpy()
-
-    X_tr, X_te, y_tr, y_te = train_test_split(
-        X, y, test_size=cfg.test_size, random_state=cfg.seed
-    )
+    train_df, test_df = split_by_year(df)
+    X_tr, y_tr = train_df[cfg.features].to_numpy(), train_df[cfg.target].to_numpy()
+    X_te, y_te = test_df[cfg.features].to_numpy(), test_df[cfg.target].to_numpy()
+    print(f"Train (2013–14): {len(X_tr)} pts   Test (2015): {len(X_te)} pts")
 
     pipe = build_svr(cfg)
     if args.no_search:

@@ -1,101 +1,123 @@
-# 🌊 Estimating Sea Surface Temperature from Landsat 8 with SVR
+# 🌊 Cloud-Free Sea Surface Temperature from Landsat 8 (SVR)
 
-**Turning Landsat 8 thermal imagery into calibrated, high-resolution Sea Surface
-Temperature (SST) — using Support Vector Regression, with NOAA OISST as ground truth.**
+**Estimating high-resolution, cloud-free Sea Surface Temperature over the Bay of
+Bengal from Landsat 8 thermal imagery using Support Vector Regression.**
 
-Satellite SST products like **NOAA OISST** are accurate but *coarse* (~25 km).
-**Landsat 8** sees the ocean at **30–100 m**, but its raw thermal band carries a
-bias (skin-vs-bulk temperature, atmospheric and turbidity effects) that makes it
-unreliable as an absolute temperature. This project bridges the two: an **SVR
-model learns to calibrate the fine-resolution Landsat thermal signal to the NOAA
-ground truth**, yielding high-resolution SST over the **Bay of Bengal**.
+Satellite SST products like MODIS are accurate but coarse (~1 km), and every
+infrared sensor loses huge swaths of data to cloud — a chronic problem in the
+tropical **Bay of Bengal**. This project (my research internship at **IIT Bombay**,
+under **Dr. Raaj Ramsankaran**, following Sunder et al., 2020) shows that an SVR
+trained on Landsat 8 **brightness temperatures** can reconstruct **cloud-free SST
+at 30 m** — fine enough for coastal and fisheries applications.
 
 <p align="center">
-  <img src="assets/sst_map.png" width="60%" alt="Predicted SST field over the Bay of Bengal">
+  <img src="assets/cloud_free_reconstruction.png" width="92%"
+       alt="Cloudy Landsat thermal reconstructed into cloud-free SST">
 </p>
 
 ---
 
+## The idea
+
+Infrared SST retrieval fails wherever there's cloud. Instead of mapping a single
+clean scene, we learn the **relationship** between brightness temperature and
+in-situ SST, so the model can predict SST *even under cloud gaps*.
+
+Following Sunder et al. (2020), the predictors are:
+
+| Feature | Meaning |
+|---------|---------|
+| `bt_b10` | brightness temperature, Band 10 (10.6–11.19 µm) |
+| `bt_b11` | brightness temperature, Band 11 (11.50–12.51 µm) |
+| `lat`, `lon` | location (data-driven SST depends on geometry) |
+| `julian_day` | day-of-year, to capture the seasonal cycle |
+
+**Target:** CERSAT in-situ SST (°C).
+
 ## Pipeline
 
-```
-Google Earth Engine                     scikit-learn
-┌────────────────────────────┐         ┌─────────────────────────────┐
-│ Landsat 8 C2 L2 (ST_B10,    │         │ StandardScaler → SVR (RBF)  │
-│   SR_B4, SR_B5) over water  │  CSV    │ GridSearchCV (C, γ, ε)      │
-│ + NOAA OISST (label)        │ ──────▶ │ → calibrated SST            │
-│ sampled & co-located        │         │ validated vs NOAA           │
-└────────────────────────────┘         └─────────────────────────────┘
-   gee/export_landsat_sst.py               sstml/train.py · evaluate.py
-```
+<p align="center"><img src="assets/pipeline.png" width="96%" alt="Pipeline"></p>
 
-**Features:** Landsat thermal `ST_B10`, red/NIR reflectance, an NDWI turbidity
-proxy, latitude, longitude, and a sine/cosine encoding of day-of-year.
-**Target:** NOAA OISST (°C).
+Landsat 8 TIRS digital numbers → spectral radiance (`L = ML·DN + AL`) → brightness
+temperature (`T = K₂ / ln(K₁/L + 1)`, then K→°C), all extracted over the Bay of
+Bengal in **Google Earth Engine** and matched to **CERSAT** in-situ observations
+within ±5 h of overpass. An **SVR** (Weka SMOreg with a Pearson VII / PUK kernel
+in the original study; RBF here in scikit-learn) is trained on 2013–2014 and
+tested on 2015.
+
+## Study area & data
+
+<p align="center"><img src="assets/study_area.png" width="62%" alt="Study area"></p>
+
+- **Region:** Bay of Bengal, 12–22°N, 82–95°E (south-western Indian coastline).
+- **Period:** 2013–2015 — train on 2013–14 (1174 in-situ points), test on 2015 (582).
+- **Satellite:** Landsat 8 TIRS, 30 m, 16-day revisit, via Google Earth Engine.
+- **In-situ:** CERSAT (French ERS Processing & Archiving Facility), Coriolis data centre.
 
 ## Results
 
-On held-out samples the SVR reaches **R² ≈ 0.92** and **RMSE ≈ 0.34 °C**, and —
-crucially — it **removes the raw Landsat thermal bias**, roughly halving the error
-versus using `ST_B10` directly.
+The SVR reproduces in-situ SST well, and — crucially — fills cloud gaps to give a
+continuous field.
 
 <p align="center">
-  <img src="assets/pred_vs_observed.png" width="46%" alt="Predicted vs observed">
-  <img src="assets/raw_vs_svr.png" width="46%" alt="Raw vs SVR RMSE"><br>
-  <img src="assets/residuals.png" width="92%" alt="Residual diagnostics">
+  <img src="assets/svr_scatter.png" width="78%" alt="Predicted vs in-situ"><br>
+  <img src="assets/landsat_vs_modis.png" width="60%" alt="Landsat vs MODIS">
 </p>
 
+| Metric (vs in-situ, 2015) | **Landsat 8 SVR · 30 m** | MODIS SVR · 1 km (Sunder 2020) |
+|---|---|---|
+| R² | **0.742** | 0.968 |
+| RMSE (°C) | **1.091** | 0.458 |
+| MAE (°C) | **0.699** | 0.258 |
+
+MODIS scores higher (it was trained on 8 years vs our 2), but the Landsat 8 SVR
+delivers SST at **30 m — ~33× finer than MODIS** — and stays cloud-free, which is
+what coastal applications actually need.
+
 > **Note on the figures.** So the repo runs without a Google Earth Engine login,
-> these plots come from `scripts/make_figures.py`, which trains a real
-> scikit-learn SVR on a synthesised but physically-motivated co-located
-> Landsat/NOAA sample (NOAA as label, a biased Landsat thermal observation as
-> input). Swap in your GEE export and the same `sstml` pipeline runs on real data.
+> `scripts/make_figures.py` synthesises a physically-motivated Bay-of-Bengal SST
+> field, derives Landsat-style brightness temperatures, masks tropical cloud, and
+> trains a real scikit-learn SVR to reconstruct the cloud-free field — the same
+> task and feature set as the study. The comparison table uses the reported
+> results. Swap in your GEE + CERSAT export and the `sstml/` pipeline runs on real data.
 
 ## Repository layout
 
 ```
 sst-estimation-ml/
-├── gee/
-│   └── export_landsat_sst.py   # Earth Engine: sample Landsat + NOAA → CSV
+├── gee/export_landsat_sst.py   # sample Landsat 8 B10/B11 at in-situ points → CSV
 ├── sstml/
-│   ├── config.py               # ROI, features, SVR hyperparameters
-│   ├── data.py                 # load export, Landsat scaling, feature engineering
-│   ├── model.py                # StandardScaler + SVR pipeline, param grid
-│   ├── train.py                # GridSearchCV training, saves model + metrics
-│   └── evaluate.py             # RMSE / MAE / R², SVR-vs-raw comparison
-├── scripts/make_figures.py     # reproduce the README figures
+│   ├── config.py               # ROI, features, TIRS constants, reported results
+│   ├── data.py                 # DN → radiance → brightness temp (°C), Julian day
+│   ├── model.py                # StandardScaler + SVR pipeline
+│   ├── train.py                # train 2013–14 / test 2015, metrics, save model
+│   └── evaluate.py             # R²/RMSE/MAE vs in-situ; SVR vs raw brightness temp
+├── scripts/make_figures.py     # reproduce all figures
 ├── assets/                     # result images
-└── data/                       # (git-ignored) GEE-exported CSV
+└── data/                       # (git-ignored) GEE + CERSAT export
 ```
 
 ## Quickstart
 
 ```bash
 pip install -r requirements.txt
+python scripts/make_figures.py            # reproduce the figures (no GEE needed)
 
-# reproduce the result figures (no GEE needed)
-python scripts/make_figures.py
-
-# --- real data ---
-# 1. export co-located samples from Earth Engine (needs a Google login)
+# real data
 earthengine authenticate
-python gee/export_landsat_sst.py        # writes landsat_noaa_samples.csv to Drive
-# 2. download it to data/, then train + evaluate
-python -m sstml.train    --csv data/landsat_noaa_samples.csv
-python -m sstml.evaluate --csv data/landsat_noaa_samples.csv --model models/svr.joblib
+python gee/export_landsat_sst.py          # → landsat_insitu.csv
+python -m sstml.train    --csv data/landsat_insitu.csv
+python -m sstml.evaluate --csv data/landsat_insitu.csv --model models/svr.joblib
 ```
 
-## Data sources
+## Credits & references
 
-- **Landsat 8 Collection 2 Level 2** — USGS / NASA (surface temperature & reflectance).
-- **NOAA OISST v2.1** — NOAA Optimum Interpolation SST, the ground-truth label.
-- **JRC Global Surface Water** — water mask. All accessed via Google Earth Engine.
+Research internship, **Indian Institute of Technology Bombay** — guide
+**Dr. Raaj Ramsankaran**, mentor **Swathy Sunder**.
+
+- Sunder, S., et al. (2020). *Machine-learning estimation of cloud-free SST from MODIS.*
+- Landsat 8 TIRS — USGS/NASA. SST in-situ — CERSAT (Autret & Piollé, 2011).
 
 ## Tech stack
 
-`Python` · `Google Earth Engine` · `scikit-learn (SVR)` · `pandas` · `NumPy` · `Matplotlib`
-
----
-
-*Part of my geospatial / applied-ML portfolio — a Python + Earth Engine take on
-"Estimation of SST using Machine Learning models".*
+`Python` · `Google Earth Engine` · `scikit-learn (SVR)` · `pandas` · `NumPy` · `SciPy` · `Matplotlib`

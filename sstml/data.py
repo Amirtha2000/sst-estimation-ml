@@ -1,9 +1,13 @@
-"""Load the GEE-exported, NOAA-matched sample table and engineer features.
+"""Load the GEE export and build the SVR feature table.
 
-The expected input is a CSV exported by `gee/export_landsat_sst.py`, with one row
-per Landsat pixel co-located with a NOAA OISST value:
+Expected raw CSV (one row per in-situ point matched to a Landsat 8 overpass,
+exported by `gee/export_landsat_sst.py`):
 
-    st_b10, sr_b4, sr_b5, lat, lon, date, noaa_sst
+    b10_dn, b11_dn, lat, lon, date, insitu_sst
+
+`b10_dn` / `b11_dn` are Level-1 digital numbers; this module converts them to
+brightness temperature in °C (radiance -> Kelvin -> Celsius) exactly as done in
+the original study, and derives the Julian day.
 """
 from __future__ import annotations
 
@@ -12,36 +16,31 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-# Landsat 8 Collection-2 Level-2 scaling (USGS).
-# Surface temperature: DN * 0.00341802 + 149.0  -> Kelvin
-ST_SCALE, ST_OFFSET = 0.00341802, 149.0
-SR_SCALE, SR_OFFSET = 0.0000275, -0.2
+from .config import TIRS
 
 
-def _to_celsius_kelvin(dn: pd.Series) -> pd.Series:
-    return dn * ST_SCALE + ST_OFFSET - 273.15  # -> °C
-
-
-def _scale_reflectance(dn: pd.Series) -> pd.Series:
-    return dn * SR_SCALE + SR_OFFSET
+def dn_to_brightness_c(dn: pd.Series | np.ndarray, band: str) -> np.ndarray:
+    """Landsat 8 TIRS DN -> at-sensor brightness temperature in °C."""
+    k = TIRS[band]
+    radiance = k["ML"] * np.asarray(dn, dtype=float) + k["AL"]
+    bt_kelvin = k["K2"] / np.log(k["K1"] / radiance + 1.0)
+    return bt_kelvin - 273.15
 
 
 def engineer(df: pd.DataFrame) -> pd.DataFrame:
-    """Turn raw exported columns into the model feature matrix."""
     out = df.copy()
-    # Convert Landsat thermal DN to a real temperature predictor.
-    out["st_b10"] = _to_celsius_kelvin(out["st_b10"])
-    out["sr_b4"] = _scale_reflectance(out["sr_b4"])
-    out["sr_b5"] = _scale_reflectance(out["sr_b5"])
-    # NDWI (green/NIR) approximated here with red/NIR as a water/turbidity proxy.
-    out["ndwi"] = (out["sr_b4"] - out["sr_b5"]) / (out["sr_b4"] + out["sr_b5"] + 1e-6)
-    # Seasonal encoding of day-of-year.
-    doy = pd.to_datetime(out["date"]).dt.dayofyear
-    out["doy_sin"] = np.sin(2 * np.pi * doy / 365.25)
-    out["doy_cos"] = np.cos(2 * np.pi * doy / 365.25)
+    out["bt_b10"] = dn_to_brightness_c(out["b10_dn"], "b10")
+    out["bt_b11"] = dn_to_brightness_c(out["b11_dn"], "b11")
+    out["julian_day"] = pd.to_datetime(out["date"]).dt.dayofyear
     return out
 
 
 def load(csv_path: Path) -> pd.DataFrame:
-    df = pd.read_csv(csv_path)
-    return engineer(df).dropna()
+    """Load a raw GEE export and return the engineered feature table."""
+    return engineer(pd.read_csv(csv_path)).dropna()
+
+
+def split_by_year(df: pd.DataFrame):
+    """Original protocol: train on 2013–2014, test on 2015."""
+    year = pd.to_datetime(df["date"]).dt.year
+    return df[year <= 2014].copy(), df[year == 2015].copy()

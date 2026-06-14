@@ -1,7 +1,7 @@
-"""Evaluate a trained SVR model and write diagnostic plots.
+"""Evaluate a trained SVR model against CERSAT in-situ SST.
 
 Example:
-    python -m sstml.evaluate --csv data/landsat_noaa_samples.csv --model models/svr.joblib
+    python -m sstml.evaluate --csv data/landsat_insitu.csv --model models/svr.joblib
 """
 from __future__ import annotations
 
@@ -32,12 +32,13 @@ def main() -> None:
     pred = model.predict(X)
 
     m = metrics(y, pred)
-    print(f"RMSE={m['rmse']:.3f} °C   MAE={m['mae']:.3f}   R²={m['r2']:.3f}")
+    print(f"SVR SST vs CERSAT in-situ:  R²={m['r2']:.3f}  "
+          f"RMSE={m['rmse']:.3f} °C  MAE={m['mae']:.3f} °C")
 
-    # quick comparison vs the raw Landsat thermal band (no ML calibration)
-    raw = df["st_b10"].to_numpy()
+    # baseline: raw Band-10 brightness temperature against in-situ SST
+    raw = df["bt_b10"].to_numpy()
     raw_rmse = float(np.sqrt(np.mean((raw - y) ** 2)))
-    print(f"Raw Landsat ST_B10 vs NOAA RMSE={raw_rmse:.3f} °C  "
+    print(f"Raw B10 brightness temp vs in-situ RMSE={raw_rmse:.3f} °C  "
           f"→ SVR improves by {raw_rmse - m['rmse']:.2f} °C")
 
 

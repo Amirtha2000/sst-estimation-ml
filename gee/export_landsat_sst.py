@@ -1,20 +1,17 @@
-"""Export co-located Landsat 8 + NOAA OISST samples from Google Earth Engine.
+"""Export Landsat 8 TIRS samples at CERSAT in-situ points (Google Earth Engine).
 
-This builds the training table for the SVR model: for the Bay of Bengal ROI it
-samples Landsat 8 Collection-2 L2 thermal/optical bands over water and pairs each
-sample with the NOAA OISST ground-truth sea-surface temperature for the same day.
+For each CERSAT in-situ SST observation in the Bay of Bengal, this finds the
+Landsat 8 overpass within ±5 hours, samples the Band 10 / Band 11 digital numbers
+at that location, and writes a CSV the SVR pipeline can train on.
 
 Prerequisites
 -------------
     pip install earthengine-api
-    earthengine authenticate        # one-time Google login
-    # then set your Cloud project below or via EARTHENGINE_PROJECT
+    earthengine authenticate
+    # upload your in-situ table as an Earth Engine asset, or adapt the FeatureCollection below
 
-Run
----
-    python gee/export_landsat_sst.py
-The CSV lands in your Google Drive as `landsat_noaa_samples.csv`; download it to
-`data/` and train with `python -m sstml.train --csv data/landsat_noaa_samples.csv`.
+Output columns: b10_dn, b11_dn, lat, lon, date, insitu_sst
+(`sstml/data.py` converts the DNs to brightness temperature in °C.)
 """
 from __future__ import annotations
 
@@ -22,78 +19,54 @@ import os
 
 import ee
 
-# Bay of Bengal, off the Tamil Nadu coast.
-ROI_COORDS = [79.5, 8.0, 86.0, 16.0]
-START, END = "2020-01-01", "2023-12-31"
-N_SAMPLES = 5000
+# Bay of Bengal, SW Indian coastline: 12–22°N, 82–95°E.
+ROI = [82.0, 12.0, 95.0, 22.0]
+START, END = "2013-01-01", "2015-12-31"
 
-
-def mask_l8_clouds(img: "ee.Image") -> "ee.Image":
-    """Mask clouds/shadows using the QA_PIXEL bitmask (C2 L2)."""
-    qa = img.select("QA_PIXEL")
-    cloud = qa.bitwiseAnd(1 << 3).neq(0)
-    shadow = qa.bitwiseAnd(1 << 4).neq(0)
-    return img.updateMask(cloud.Or(shadow).Not())
+# In-situ points live in an EE asset: each feature has {lat, lon, date, insitu_sst}.
+INSITU_ASSET = "users/your_username/cersat_bob_insitu"
 
 
 def main() -> None:
-    project = os.environ.get("EARTHENGINE_PROJECT", "your-ee-project")
-    ee.Initialize(project=project)
+    ee.Initialize(project=os.environ.get("EARTHENGINE_PROJECT", "your-ee-project"))
+    roi = ee.Geometry.Rectangle(ROI)
+    insitu = ee.FeatureCollection(INSITU_ASSET)
 
-    roi = ee.Geometry.Rectangle(ROI_COORDS)
-
-    # Water mask from JRC Global Surface Water (occurrence > 50%).
-    water = (
-        ee.Image("JRC/GSW1_4/GlobalSurfaceWater")
-        .select("occurrence")
-        .gt(50)
-        .selfMask()
-    )
-
-    # NOAA OISST (daily, 0.25°) — the ground-truth label, in °C.
-    def noaa_sst_for(date):
-        return (
-            ee.ImageCollection("NOAA/CDR/OISST/V2_1")
-            .filterDate(date, ee.Date(date).advance(1, "day"))
-            .first()
-            .select("sst")
-            .multiply(0.01)  # scale to °C
-            .rename("noaa_sst")
-        )
-
-    # Landsat 8 C2 L2 over water, cloud-masked.
+    # Landsat 8 Collection-1 Tier-1 (raw DN) — thermal bands B10, B11.
     l8 = (
-        ee.ImageCollection("LANDSAT/LC08/C02/T1_L2")
+        ee.ImageCollection("LANDSAT/LC08/C01/T1")
         .filterBounds(roi)
         .filterDate(START, END)
-        .filter(ee.Filter.lt("CLOUD_COVER", 20))
-        .map(mask_l8_clouds)
-        .select(["ST_B10", "SR_B4", "SR_B5"], ["st_b10", "sr_b4", "sr_b5"])
+        .select(["B10", "B11"])
     )
 
-    def add_samples(img):
-        date = ee.Date(img.get("system:time_start")).format("YYYY-MM-dd")
-        stacked = (
-            img.updateMask(water)
-            .addBands(noaa_sst_for(date))
-            .addBands(ee.Image.pixelLonLat().rename(["lon", "lat"]))
-            .set("date", date)
+    def sample_point(feat):
+        """Match a Landsat overpass within ±5 h of the in-situ observation."""
+        t = ee.Date(feat.get("date"))
+        img = (
+            l8.filterDate(t.advance(-5, "hour"), t.advance(5, "hour"))
+            .filterBounds(feat.geometry())
+            .first()
         )
-        pts = stacked.sample(
-            region=roi, scale=1000, numPixels=80, geometries=False, dropNulls=True
-        )
-        return pts.map(lambda f: f.set("date", date))
+        img = ee.Image(ee.Algorithms.If(img, img, ee.Image.constant([0, 0]).rename(["B10", "B11"])))
+        vals = img.reduceRegion(ee.Reducer.first(), feat.geometry(), 30)
+        return feat.set({
+            "b10_dn": vals.get("B10"),
+            "b11_dn": vals.get("B11"),
+            "lat": feat.geometry().coordinates().get(1),
+            "lon": feat.geometry().coordinates().get(0),
+        })
 
-    samples = l8.map(add_samples).flatten().limit(N_SAMPLES)
+    sampled = insitu.map(sample_point).filter(ee.Filter.gt("b10_dn", 0))
 
-    task = ee.batch.Export.table.toDrive(
-        collection=samples,
-        description="landsat_noaa_samples",
+    ee.batch.Export.table.toDrive(
+        collection=sampled,
+        description="landsat_insitu",
         fileFormat="CSV",
-        selectors=["st_b10", "sr_b4", "sr_b5", "lat", "lon", "date", "noaa_sst"],
-    )
-    task.start()
-    print("Export started. Watch progress at https://code.earthengine.google.com/tasks")
+        selectors=["b10_dn", "b11_dn", "lat", "lon", "date", "insitu_sst"],
+    ).start()
+    print("Export started — watch https://code.earthengine.google.com/tasks")
+    print("GEE caps table size; split the in-situ asset into ≤1000-point chunks if needed.")
 
 
 if __name__ == "__main__":
